@@ -135,38 +135,46 @@ def _assert_pi_calibrated(df: pd.DataFrame, pi_path: "Path | str", label: str) -
 
 # ── Weather ───────────────────────────────────────────────────────────────────
 
-def fetch_forecast_weather(target_date: date) -> pd.DataFrame:
+def fetch_forecast_weather(target_date: date) -> pd.DataFrame | None:
+    """Open-Meteo day-ahead weather. Returns None if the API stays unreachable:
+    weather is an OPTIONAL input (every weather feature NaN-degrades, HGBR-native),
+    so an Open-Meteo outage must never kill the forecast run — auxiliary inputs
+    fail soft, essential inputs fail loud (2026-12-01 incident)."""
     start = str(target_date - timedelta(days=2))
     end   = str(target_date)
     frames = []
-    for loc in UK_LOCATIONS:
-        params = {
-            "latitude": loc["lat"], "longitude": loc["lon"],
-            "hourly": ",".join(WEATHER_VARS),
-            "start_date": start, "end_date": end,
-            "timezone": "UTC", "wind_speed_unit": "ms",
-        }
-        # Retry with backoff — a single transient Open-Meteo read-timeout should not
-        # crash the whole forecast run (matches the retry in inject_weather_yesterday).
-        r = None
-        for _attempt in range(3):
-            try:
-                r = requests.get(FORECAST_URL, params=params, timeout=30)
-                r.raise_for_status()
-                break
-            except (requests.RequestException, OSError) as _e:
-                if _attempt == 2:
-                    raise
-                _wait = 5 * (_attempt + 1)
-                log.warning("Open-Meteo forecast weather attempt %d/3 failed (%s: %s); "
-                            "retrying in %ds", _attempt + 1, type(_e).__name__, _e, _wait)
-                time.sleep(_wait)
-        hourly = r.json()["hourly"]
-        df = pd.DataFrame(hourly)
-        df["time"] = pd.to_datetime(df["time"]).dt.tz_localize(None)
-        for v in WEATHER_VARS:
-            df[v] = df[v] * loc["weight"]
-        frames.append(df[["time"] + WEATHER_VARS])
+    try:
+        for loc in UK_LOCATIONS:
+            params = {
+                "latitude": loc["lat"], "longitude": loc["lon"],
+                "hourly": ",".join(WEATHER_VARS),
+                "start_date": start, "end_date": end,
+                "timezone": "UTC", "wind_speed_unit": "ms",
+            }
+            # Retry with backoff (timeout/attempts match fetch_weather.py hardening).
+            r = None
+            for _attempt in range(5):
+                try:
+                    r = requests.get(FORECAST_URL, params=params, timeout=90)
+                    r.raise_for_status()
+                    break
+                except (requests.RequestException, OSError) as _e:
+                    if _attempt == 4:
+                        raise
+                    _wait = 10 * (_attempt + 1)
+                    log.warning("Open-Meteo forecast weather attempt %d/5 failed (%s: %s); "
+                                "retrying in %ds", _attempt + 1, type(_e).__name__, _e, _wait)
+                    time.sleep(_wait)
+            hourly = r.json()["hourly"]
+            df = pd.DataFrame(hourly)
+            df["time"] = pd.to_datetime(df["time"]).dt.tz_localize(None)
+            for v in WEATHER_VARS:
+                df[v] = df[v] * loc["weight"]
+            frames.append(df[["time"] + WEATHER_VARS])
+    except Exception as _e:
+        log.warning("Open-Meteo forecast weather unavailable after retries (%s: %s) — "
+                    "weather features degrade to NaN for this run", type(_e).__name__, _e)
+        return None
     combined = frames[0].copy()
     for v in WEATHER_VARS:
         combined[v] = sum(f[v] for f in frames)
@@ -177,11 +185,17 @@ def fetch_forecast_weather(target_date: date) -> pd.DataFrame:
     return combined
 
 
-def _day_weather(weather_df: pd.DataFrame, d: date) -> dict:
-    """Extract 48-SP weather arrays for a given date."""
+def _day_weather(weather_df: pd.DataFrame | None, d: date) -> dict:
+    """Extract 48-SP weather arrays for a given date (all-NaN when weather is down)."""
+    if weather_df is None or len(weather_df) == 0:
+        return {col: np.full(48, np.nan)
+                for col in ["temp_c", "wind_ms", "solar_wm2", "precip_mm"]}
     start = pd.Timestamp(d)
     end   = start + pd.Timedelta(hours=23, minutes=30)
     day   = weather_df[(weather_df["dt"] >= start) & (weather_df["dt"] <= end)].reset_index(drop=True)
+    if len(day) == 0:
+        return {col: np.full(48, np.nan)
+                for col in ["temp_c", "wind_ms", "solar_wm2", "precip_mm"]}
     while len(day) < 48:
         day = pd.concat([day, day.iloc[[-1]]], ignore_index=True)
     return {col: day[col].values[:48] for col in ["temp_c", "wind_ms", "solar_wm2", "precip_mm"]}
