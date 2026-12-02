@@ -1,15 +1,15 @@
 {
   "Phase3_P50_two_stage": {
-    "MAE": 37.1648,
-    "RMSE": 45.2466,
-    "MAPE": 19.4299,
-    "sMAPE": 19.2861,
+    "MAE": 36.5097,
+    "RMSE": 45.016,
+    "MAPE": 21.6384,
+    "sMAPE": 18.8995,
     "n": 336
   },
   "decomposition": {
-    "level_mae": 19.83,
-    "shape_corr_mean": 0.4803,
-    "peak_timing_mae": 5.86,
+    "level_mae": 14.96,
+    "shape_corr_mean": 0.4973,
+    "peak_timing_mae": 5.57,
     "n_days": 7
   }
 }
