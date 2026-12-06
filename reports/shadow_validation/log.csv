@@ -154,3 +154,4 @@ date,n_sps,shadow_mae,prod_mae,mae_delta,shadow_cov,prod_cov,cov_delta_pp,shadow
 2026-11-28,48,53.671,,,0.6042,,,141.76,,False,False,True
 2026-12-03,48,86.191,68.65,17.54,0.6875,0.7292,-4.17,133.0,121.75,False,False,False
 2026-12-04,48,65.198,,,0.6458,,,165.34,,False,False,True
+2026-12-05,48,89.595,,,0.2708,,,162.33,,False,False,True
