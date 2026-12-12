@@ -147,10 +147,14 @@ def load_wf_with_pi(delta_map: dict) -> pd.DataFrame:
     wf_path = ASSETS_DIR / "walk_forward_predictions.csv"
     if not wf_path.exists():
         return pd.DataFrame()
-    wf = pd.read_csv(wf_path, usecols=[
-        "settlement_date", "settlement_period",
-        "ssp_q10", "ssp_q50", "ssp_q90", "ssp_actual", "spike_risk_flag",
-    ])
+    _wanted = ["settlement_date", "settlement_period",
+               "ssp_q10", "ssp_q50", "ssp_q90", "ssp_actual", "spike_risk_flag"]
+    wf = pd.read_csv(wf_path, usecols=lambda c: c in _wanted)
+    if "spike_risk_flag" not in wf.columns:
+        # Later walk-forward reruns dropped this column; the report used to crash
+        # here (no report since 2026-W25).  Backtest rows then simply have no flag
+        # (excluded from the §3 flag split) instead of a wrong False.
+        wf["spike_risk_flag"] = pd.NA
     wf["settlement_period"] = wf["settlement_period"].astype(int)
     wf["settlement_date"]   = pd.to_datetime(wf["settlement_date"]).dt.date
 
@@ -405,7 +409,8 @@ def compute_step3_gate() -> dict:
     """
     feat_path = DATA_DIR / "processed" / "features_5yr.csv"
     if not feat_path.exists():
-        return {"error": "features_5yr.csv not found", "n_usable_autumns": 0, "green": False}
+        return {"error": "features_5yr.csv not found", "n_usable_autumns": 0,
+                "min_autumns": STEP3_MIN_AUTUMNS, "green": False}
 
     feat = pd.read_csv(feat_path, usecols=["settlement_date", "ssp_raw"])
     feat["settlement_date"] = pd.to_datetime(feat["settlement_date"])
@@ -1564,7 +1569,7 @@ def main() -> None:
     print(f"  WF+PI baseline:     {cov_wf['coverage']:.1f}% (n={cov_wf['n']})")
     print(f"  Step-3 gate:        {'GREEN' if gate['green'] else 'RED'} "
           f"({gate['n_usable_autumns']}/{gate['min_autumns']} autumns, "
-          f"trigger: {gate['trigger']})")
+          f"trigger: {gate.get('trigger', '—')})")
 
 
 if __name__ == "__main__":

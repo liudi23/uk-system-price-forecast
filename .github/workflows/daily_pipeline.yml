@@ -167,6 +167,19 @@ jobs:
       - name: Run H+1 and H+2 forecast
         run: python src/models/forecast_phase3.py
 
+      # ── Weekly production-monitoring report (Mondays) ─────────────────────
+      # Previously run by hand only once (2026-W25). Non-blocking: a report
+      # failure must never stop the forecast commit below.
+      - name: Weekly monitoring report
+        if: always()
+        continue-on-error: true
+        run: |
+          if [ "$(date -u +%u)" = "1" ]; then
+            python src/monitoring/build_monitoring_report.py
+          else
+            echo "Not Monday — skipping weekly monitoring report"
+          fi
+
       # ── Commit small outputs back to repo ─────────────────────────────────
       # dataset_5yr.csv is gitignored but force-added here so Streamlit Cloud
       # can serve the historical analytics panel without raw data in the repo.
@@ -180,6 +193,10 @@ jobs:
             src/dashboard/streamlit_app.py
           git add src/dashboard/streamlit_app.py \
                   data/vintages/
+          # Level-model input audit log + weekly monitoring reports (if written)
+          # (separate adds: one missing path would make a combined `git add` add nothing)
+          git add model_assets/level_inputs_log.csv 2>/dev/null || true
+          git add reports/monitoring/ 2>/dev/null || true
           git add -f data/processed/dataset_5yr.csv \
                      data/processed/features_recent.csv
           git add    model_assets/kalman_state.json \
