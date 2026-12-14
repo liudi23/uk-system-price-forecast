@@ -669,12 +669,27 @@ def _maintain_published_today(today: date, corrector):
     Returns the updated frame, or None when no forecast for `today` is published
     yet (a genuine morning gap — caller should skip).
     """
-    if not OUTPUT_FILE.exists():
-        return None
-    result = pd.read_csv(OUTPUT_FILE)
-    if "settlement_date" not in result.columns or \
-       not (result["settlement_date"].astype(str) == str(today)).any():
-        return None  # nothing published for today → genuine morning gap
+    result = None
+    if OUTPUT_FILE.exists():
+        _pub = pd.read_csv(OUTPUT_FILE)
+        if "settlement_date" in _pub.columns and \
+           (_pub["settlement_date"].astype(str) == str(today)).any():
+            result = _pub
+    if result is None:
+        # H+1 publication for `today` was missed (e.g. the 2026-12-01 Open-Meteo
+        # outage killed the daily, early and overnight runs). The H+2 head exists
+        # exactly as the backup for this: promote yesterday's day-2 forecast for
+        # `today` as the base, then maintain it (splice + Kalman) as usual. The
+        # save below re-publishes it, so later runs find today published.
+        if OUTPUT_FILE_H2.exists():
+            _d2 = pd.read_csv(OUTPUT_FILE_H2)
+            if "settlement_date" in _d2.columns and len(_d2) == 48 and \
+               (_d2["settlement_date"].astype(str) == str(today)).all():
+                log.warning("H+1 forecast for %s was never published — promoting the "
+                            "H+2 forecast as today's base (outage fallback)", today)
+                result = _d2
+    if result is None:
+        return None  # nothing published for today, no H+2 backup → genuine morning gap
 
     # Same actuals source as the normal path: today's rows in intraday_prices.csv
     _id_path = Path(__file__).resolve().parents[2] / "data" / "raw" / "intraday_prices.csv"
