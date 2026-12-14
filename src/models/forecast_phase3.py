@@ -78,6 +78,54 @@ HEATING_BASE = 15.5
 COOLING_BASE = 22.0
 HISTORY_DAYS = 40   # rolling window for daily features (28-day max lag + buffer)
 
+# Level-model train/serve parity (fix/level-feature-parity, 2026-12-12).
+# Before this fix, features missing from the inference dict were silently fed as
+# 0.0 via lf.get(c, 0.0). cpi_index / cpi_yoy (≈145 / ≈3% in training) and the
+# precipitation features were never set, so the live level model saw CPI = 0.
+# Offline counterfactual on 2026-10-31 → 2026-12-11 (40 days, current level_q50):
+# daily-level MAE £14.21 with training-style inputs vs £36.78 with CPI = 0 and
+# £39.25 with all live defects (actual live: £43.44).
+# Missing features are now NaN (what HGBR saw for missing values in training) and
+# are logged; LEVEL_CRITICAL_FEATURES must never be missing.
+LEVEL_CRITICAL_FEATURES = ("cpi_index", "cpi_yoy", "ssp_daily_mean_lag1d")
+# The level model was trained with wind_pct_daily_mean_lag1d = YESTERDAY's actual
+# wind share. Overwriting it with TODAY's WINDFOR forecast changes the feature's
+# meaning; the counterfactual showed no gain from it (£14.69 vs £14.21), so it is
+# off. WINDFOR is still used by the shape model. Re-enable only after retraining
+# with a separate, correctly-defined forecast feature.
+LEVEL_WINDFOR_SUBSTITUTION = False
+LEVEL_INPUTS_LOG = ASSETS_DIR / "level_inputs_log.csv"
+
+
+def assemble_level_vector(lf: dict, level_feat_cols: list, label: str) -> np.ndarray:
+    """Build the level-model input row, NaN for missing features (never 0.0).
+
+    Raises if a critical feature is missing, so a silent train/serve skew like
+    the CPI = 0 bug fails loudly instead of degrading forecasts.
+    """
+    missing = [c for c in level_feat_cols
+               if c not in lf or lf[c] is None or (isinstance(lf[c], float) and np.isnan(lf[c]))]
+    critical = [c for c in LEVEL_CRITICAL_FEATURES if c in level_feat_cols and c in missing]
+    if critical:
+        raise RuntimeError(f"{label}: critical level features missing at inference: {critical}")
+    if missing:
+        log.warning("%s: %d level features missing → NaN: %s", label, len(missing), missing)
+    return np.array([[float(lf[c]) if c in lf and lf[c] is not None else np.nan
+                      for c in level_feat_cols]])
+
+
+def log_level_inputs(lf: dict, level_feat_cols: list, target_date: date,
+                     horizon: str, preds: tuple, path: Path = LEVEL_INPUTS_LOG) -> None:
+    """Append the exact level-model inputs and outputs for this run (audit trail)."""
+    row = {"run_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M"),
+           "target_date": str(target_date), "horizon": horizon,
+           "pred_l10": preds[0], "pred_l50": preds[1], "pred_l90": preds[2]}
+    row.update({c: lf.get(c, np.nan) for c in level_feat_cols})
+    try:
+        pd.DataFrame([row]).to_csv(path, mode="a", header=not path.exists(), index=False)
+    except Exception as _e:  # logging must never break the forecast
+        log.warning("Could not append level inputs log: %s", _e)
+
 
 # ── PI calibration assertion ──────────────────────────────────────────────────
 
@@ -319,6 +367,21 @@ def build_level_features(daily_hist: pd.DataFrame, target_date: date,
     feat["solar_wm2_daily_mean"] = float(np.mean(target_weather["solar_wm2"]))
     feat["solar_wm2_daily_max"]  = float(np.max(target_weather["solar_wm2"]))
     feat["precip_mm_daily_mean"] = float(np.mean(target_weather["precip_mm"]))
+    feat["precip_mm_daily_max"]  = float(np.max(target_weather["precip_mm"]))
+
+    # CPI: constant within a month; training uses the ffilled monthly value for day D.
+    # At inference use the latest known value from history (same month except at
+    # month boundaries, where it is the most recent published figure).
+    for _cpi in ("cpi_index", "cpi_yoy"):
+        if _cpi in h.columns and h[_cpi].notna().any():
+            feat[_cpi] = float(h[_cpi].dropna().values[-1])
+
+    # Precipitation lags (training: level_features.py → *_lag1d / *_lag7d)
+    if "precip_mm_daily_mean" in h.columns:
+        feat["precip_mm_daily_mean_lag1d"] = float(h["precip_mm_daily_mean"].values[-1])
+        feat["precip_mm_daily_mean_lag7d"] = float(h["precip_mm_daily_mean"].values[-7]) if len(h) >= 7 else float(h["precip_mm_daily_mean"].values[0])
+    if "precip_mm_daily_max" in h.columns:
+        feat["precip_mm_daily_max_lag1d"]  = float(h["precip_mm_daily_max"].values[-1])
 
     # Weather lag1d (yesterday's daily mean — from history)
     if "temp_c_daily_mean" in h.columns:
@@ -344,6 +407,55 @@ def build_level_features(daily_hist: pd.DataFrame, target_date: date,
             feat[f"{_prefix}_daily_roll_mean_7d"] = float(_w7.mean()) if len(_w7) > 0 else 0.0
 
     return feat
+
+
+def build_daily_hist(sp_all: pd.DataFrame, target_date: date) -> pd.DataFrame:
+    """Daily history (strictly before target_date) feeding build_level_features().
+
+    Must aggregate every daily column that level_features.build_level_dataset()
+    uses in training — see tests/test_level_feature_parity.py."""
+    sp_all = sp_all.copy()
+    if "_date" not in sp_all.columns:
+        sp_all["_date"] = sp_all["settlement_datetime"].dt.date
+
+    raw_col = "_raw_temp_c" if "_raw_temp_c" in sp_all.columns else None
+    agg_spec: dict = {
+        "ssp_daily_mean":    ("ssp",                  "mean"),
+        "ssp_raw_daily_max": ("ssp_raw",               "max"),
+        "ssp_raw_daily_min": ("ssp_raw",               "min"),
+        "niv_daily_mean":    ("net_imbalance_volume",  "mean"),
+        "is_spike_count":    ("is_spike",              "sum"),
+    }
+    if raw_col:
+        agg_spec["temp_c_daily_mean"]    = (raw_col,            "mean")
+        agg_spec["temp_c_daily_max"]     = (raw_col,            "max")
+    for wc, wn in [("_raw_wind_ms","wind_ms"), ("_raw_solar_wm2","solar_wm2"),
+                   ("_raw_precip_mm","precip_mm")]:
+        if wc in sp_all.columns:
+            agg_spec[f"{wn}_daily_mean"] = (wc, "mean")
+            agg_spec[f"{wn}_daily_max"]  = (wc, "max")
+    for _cpi in ("cpi_index", "cpi_yoy"):
+        if _cpi in sp_all.columns:
+            agg_spec[_cpi] = (_cpi, "last")
+    for _gv in ["wind_pct", "gas_pct"]:
+        if _gv in sp_all.columns:
+            agg_spec[f"{_gv}_daily_mean"] = (_gv, "mean")
+    # Negative-price SP count per day (leading indicator of renewable oversupply regime)
+    if "ssp_raw" in sp_all.columns:
+        sp_all["_is_neg"] = (sp_all["ssp_raw"] < 0).astype(float)
+        agg_spec["neg_sp_daily_count"] = ("_is_neg", "sum")
+
+    daily_hist = (
+        sp_all[sp_all["_date"] < target_date]
+        .groupby("_date").agg(**agg_spec)
+        .reset_index()
+        .rename(columns={"_date": "date"})
+        .sort_values("date")
+        .tail(HISTORY_DAYS)
+        .reset_index(drop=True)
+    )
+    daily_hist["date"] = pd.to_datetime(daily_hist["date"])
+    return daily_hist
 
 
 # ── Stage 2: shape features for one SP ───────────────────────────────────────
@@ -790,40 +902,7 @@ def run_forecast(
 
     # ── Build daily history for level features ────────────────────────────
     sp_all["_date"] = sp_all["settlement_datetime"].dt.date
-
-    raw_col = "_raw_temp_c" if "_raw_temp_c" in sp_all.columns else None
-    agg_spec: dict = {
-        "ssp_daily_mean":    ("ssp",                  "mean"),
-        "ssp_raw_daily_max": ("ssp_raw",               "max"),
-        "ssp_raw_daily_min": ("ssp_raw",               "min"),
-        "niv_daily_mean":    ("net_imbalance_volume",  "mean"),
-        "is_spike_count":    ("is_spike",              "sum"),
-    }
-    if raw_col:
-        agg_spec["temp_c_daily_mean"]    = (raw_col,            "mean")
-        agg_spec["temp_c_daily_max"]     = (raw_col,            "max")
-    for wc, wn in [("_raw_wind_ms","wind_ms"), ("_raw_solar_wm2","solar_wm2")]:
-        if wc in sp_all.columns:
-            agg_spec[f"{wn}_daily_mean"] = (wc, "mean")
-            agg_spec[f"{wn}_daily_max"]  = (wc, "max")
-    for _gv in ["wind_pct", "gas_pct"]:
-        if _gv in sp_all.columns:
-            agg_spec[f"{_gv}_daily_mean"] = (_gv, "mean")
-    # Negative-price SP count per day (leading indicator of renewable oversupply regime)
-    if "ssp_raw" in sp_all.columns:
-        sp_all["_is_neg"] = (sp_all["ssp_raw"] < 0).astype(float)
-        agg_spec["neg_sp_daily_count"] = ("_is_neg", "sum")
-
-    daily_hist = (
-        sp_all[sp_all["_date"] < target_date]
-        .groupby("_date").agg(**agg_spec)
-        .reset_index()
-        .rename(columns={"_date": "date"})
-        .sort_values("date")
-        .tail(HISTORY_DAYS)
-        .reset_index(drop=True)
-    )
-    daily_hist["date"] = pd.to_datetime(daily_hist["date"])
+    daily_hist = build_daily_hist(sp_all, target_date)
 
     daily_mean_lag1d = float(daily_hist["ssp_daily_mean"].values[-1])
     daily_mean_lag7d = float(daily_hist["ssp_daily_mean"].values[-7]) if len(daily_hist) >= 7 else daily_mean_lag1d
@@ -876,7 +955,8 @@ def run_forecast(
             log.warning("Could not load intraday features: %s", _e)
 
     # Substitute WINDFOR daily mean into level feature wind_pct_daily_mean_lag1d
-    if _wf_daily_mean is not None and "wind_pct_daily_mean_lag1d" in level_feat_cols:
+    if (LEVEL_WINDFOR_SUBSTITUTION and _wf_daily_mean is not None
+            and "wind_pct_daily_mean_lag1d" in level_feat_cols):
         lf["wind_pct_daily_mean_lag1d"] = _wf_daily_mean
         log.info("  Level feature wind_pct_daily_mean_lag1d → WINDFOR %.1f%% (was CI lag-1d)", _wf_daily_mean)
 
@@ -900,12 +980,13 @@ def run_forecast(
             log.info("  neg_price_risk_prob = %.3f", lf["neg_price_risk_prob"])
         except Exception as _e:
             log.warning("Neg-day classifier inference failed: %s", _e)
-    x_lvl = np.array([[lf.get(c, 0.0) for c in level_feat_cols]])
+    x_lvl = assemble_level_vector(lf, level_feat_cols, "H+1")
     pred_l10 = float(level_q10.predict(x_lvl)[0])
     pred_l50 = float(level_q50.predict(x_lvl)[0])
     pred_l90 = float(level_q90.predict(x_lvl)[0])
     pred_l10 = min(pred_l10, pred_l50)
     pred_l90 = max(pred_l90, pred_l50)
+    log_level_inputs(lf, level_feat_cols, target_date, "H+1", (pred_l10, pred_l50, pred_l90))
     log.info("Level prediction: P10=£%.1f  P50=£%.1f  P90=£%.1f (daily mean)",
              pred_l10, pred_l50, pred_l90)
 
@@ -1131,7 +1212,7 @@ def run_forecast(
             log.info("Fetching BMRS WINDFOR for H+2 date %s …", h2_date)
             wind_pct_h2  = get_wind_pct_forecast(h2_date)
             wf_h2_mean   = float(np.nanmean(wind_pct_h2))
-            if "wind_pct_daily_mean_lag1d" in level_feat_cols:
+            if LEVEL_WINDFOR_SUBSTITUTION and "wind_pct_daily_mean_lag1d" in level_feat_cols:
                 lf_h2["wind_pct_daily_mean_lag1d"] = wf_h2_mean
             log.info("  H+2 WINDFOR daily mean: %.1f%%", wf_h2_mean)
         except Exception as _e:
@@ -1145,10 +1226,18 @@ def run_forecast(
             solar_h2 = None
 
         # H+2 level prediction
-        x_h2 = np.array([[lf_h2.get(c, 0.0) for c in level_feat_cols]])
+        # H+2 had no neg_price_risk_prob (it was fed 0.0); compute it like H+1.
+        if neg_clf is not None and neg_clf_feats:
+            try:
+                lf_h2["neg_price_risk_prob"] = float(neg_clf.predict(
+                    np.array([[lf_h2.get(f, 0.0) for f in neg_clf_feats]]))[0])
+            except Exception as _e:
+                log.warning("H+2 neg-day classifier inference failed: %s", _e)
+        x_h2 = assemble_level_vector(lf_h2, level_feat_cols, "H+2")
         h2_l10 = min(float(level_q10.predict(x_h2)[0]), float(level_q50.predict(x_h2)[0]))
         h2_l50 = float(level_q50.predict(x_h2)[0])
         h2_l90 = max(float(level_q90.predict(x_h2)[0]), h2_l50)
+        log_level_inputs(lf_h2, level_feat_cols, h2_date, "H+2", (h2_l10, h2_l50, h2_l90))
         log.info("H+2 level: P10=£%.1f  P50=£%.1f  P90=£%.1f", h2_l10, h2_l50, h2_l90)
 
         # H+2 lag-2d daily stats

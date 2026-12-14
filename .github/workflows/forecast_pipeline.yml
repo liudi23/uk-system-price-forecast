@@ -234,13 +234,18 @@ jobs:
 
           TODAY="${{ steps.date.outputs.today }}"
 
-          # H+1 archive: restore to the git-committed production version.
-          # The shadow run rewrites this file; we must NOT commit that rewrite or
-          # delete it — shadow_comparison.py needs the production archive tomorrow.
-          # git checkout -- restores the committed version; fall back to rm -f when
-          # the file was never committed (cold start, no prior daily run).
-          git checkout -- "model_assets/forecasts/forecast_phase3_${TODAY}.csv" 2>/dev/null || \
-              rm -f "model_assets/forecasts/forecast_phase3_${TODAY}.csv"
+          # H+1 archive: KEEP it. Since the soft cutover this early run is the
+          # publisher of today's forecast, and its clean (no actuals spliced)
+          # model output is the ex-ante record that monitoring scores.
+          # Previously this step restored/deleted the file on the assumption that
+          # daily_pipeline.yml writes it — but daily_pipeline now only maintains
+          # the published forecast (actuals spliced → archive guard skips it),
+          # so no dated archive was written after 2026-12-03.
+          # Only restore if a committed version already exists (never overwrite
+          # an existing prod archive with a re-run).
+          if git cat-file -e "HEAD:model_assets/forecasts/forecast_phase3_${TODAY}.csv" 2>/dev/null; then
+            git checkout -- "model_assets/forecasts/forecast_phase3_${TODAY}.csv"
+          fi
 
           # H+2 archive: forecast_phase3.py also writes forecast_phase3_{TODAY+1}.csv
           # as a side-effect.  Remove it — daily_pipeline.yml is the authoritative
@@ -269,6 +274,9 @@ jobs:
           # Published production forecast files (live dashboard reads these)
           git add model_assets/next_day_forecast_phase3.csv \
                   model_assets/day2_forecast_phase3.csv
+
+          # Audit trail of exact level-model inputs/outputs (train/serve parity)
+          git add model_assets/level_inputs_log.csv 2>/dev/null || true
 
           # Shadow forecast files + dated archives
           git add model_assets/next_day_forecast_shadow.csv \
