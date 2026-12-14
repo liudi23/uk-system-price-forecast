@@ -230,3 +230,7 @@ data/raw/cpi_uk.csv
 
 # Processed dataset — rebuilt daily by GitHub Actions pipeline
 data/processed/dataset_5yr.csv
+
+# Local-only files
+data/raw/
+.Rhistory
