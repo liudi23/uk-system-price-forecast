@@ -114,6 +114,42 @@ def assemble_level_vector(lf: dict, level_feat_cols: list, label: str) -> np.nda
                       for c in level_feat_cols]])
 
 
+def write_archive_snapshot(clean_result: pd.DataFrame, target_date: date,
+                           archive_dir: Path, source: str = "H+1") -> Path | None:
+    """Save the ex-ante model forecast for `target_date` as the dated archive.
+
+    Called with the model output BEFORE any settled actuals are spliced in, so
+    the archive is always a clean forecast. Precedence (column archive_source):
+      * H+1 replaces an H+2 snapshot (written the day before) or a legacy file,
+        but the first H+1 snapshot of the day is never overwritten: it is the
+        forecast monitoring should score.
+      * H+2 is written only when no snapshot exists yet for that date.
+
+    Why (2026-12-15): the 00:01 UTC intraday run now promotes yesterday's H+2
+    forecast when today is not yet published (outage fallback) and splices the
+    first settled SP into it. The 01:00 early run then restored that is_actual
+    row before the archive guard, so the guard (no actuals → archive) never
+    fired, no dated archive was written, and forecast_pipeline.yml failed.
+    """
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    path = archive_dir / f"forecast_phase3_{target_date}.csv"
+    if path.exists():
+        try:
+            existing = pd.read_csv(path, usecols=lambda c: c == "archive_source")
+            prev = str(existing["archive_source"].iloc[0]) if len(existing.columns) else "legacy"
+        except Exception:
+            prev = "legacy"
+        if source == "H+2" or prev == "H+1":
+            log.info("Archive snapshot for %s already exists (%s) — keeping it", target_date, prev)
+            return None
+    snap = clean_result.copy()
+    snap["is_actual"] = False
+    snap["archive_source"] = source
+    snap.to_csv(path, index=False)
+    log.info("Archive snapshot saved → %s", path)
+    return path
+
+
 def log_level_inputs(lf: dict, level_feat_cols: list, target_date: date,
                      horizon: str, preds: tuple, path: Path = LEVEL_INPUTS_LOG) -> None:
     """Append the exact level-model inputs and outputs for this run (audit trail)."""
@@ -1160,6 +1196,10 @@ def run_forecast(
     #   Corrector reads carry-over state, applies correction, writes new state.
     #   AlphaCorrector (default) replicates the original α=0.4 flat-bias shift.
     #
+    # Clean ex-ante model output, captured before any settled actuals are restored
+    # or spliced below; it is what the dated archive stores.
+    _clean_result = result.copy()
+
     # Fallback — if intraday_prices.csv is not available (e.g., daily pipeline on CI
     # where the file is .gitignored), preserve any is_actual=True rows already in the
     # committed forecast CSV.  Prevents the daily run from wiping out actuals that were
@@ -1198,16 +1238,11 @@ def run_forecast(
     result.to_csv(OUTPUT_FILE, index=False)
     log.info("H+1 forecast saved → %s", OUTPUT_FILE)
 
-    archive_dir = OUTPUT_FILE.parent / "forecasts"
-    archive_dir.mkdir(exist_ok=True)
-    # Only write the archive snapshot when the result is a clean model prediction
-    # (no settled actuals spliced in).  Intraday runs that have is_actual=True rows
-    # would overwrite the original daily forecast with actual values, making the
-    # "original forecast" line on the dashboard invisible (diff_std → 0).
-    _has_actuals = "is_actual" in result.columns and result["is_actual"].any()
-    if not _has_actuals:
-        result.to_csv(archive_dir / f"forecast_phase3_{target_date}.csv", index=False)
-        log.info("Archive snapshot saved → %s", archive_dir / f"forecast_phase3_{target_date}.csv")
+    # Dated archive = the clean model prediction (captured before actuals were
+    # restored/spliced), written once per day. Previously the post-splice result
+    # was archived only if it had no actuals, which silently stopped archiving
+    # once the 00:01 H+2 fallback started publishing today with a settled SP.
+    write_archive_snapshot(_clean_result, target_date, OUTPUT_FILE.parent / "forecasts", source="H+1")
 
     # ── H+2: forecast for target_date + 1 (tomorrow) ─────────────────────
     if shape_h2_q50 is not None and shape_h2_feat_cols:
@@ -1328,8 +1363,9 @@ def run_forecast(
             log.debug("H+2 PI calibration: artifact absent — skipping (pre-Phase-4 dev mode)")
 
         result_h2.to_csv(OUTPUT_FILE_H2, index=False)
-        if not _has_actuals:  # same guard: don't overwrite H+2 archive on intraday runs
-            result_h2.to_csv(archive_dir / f"forecast_phase3_{h2_date}.csv", index=False)
+        # Tomorrow's dated archive: H+2 snapshot only if none exists; tomorrow's
+        # first H+1 run replaces it (see write_archive_snapshot).
+        write_archive_snapshot(result_h2, h2_date, OUTPUT_FILE.parent / "forecasts", source="H+2")
         log.info("H+2 forecast saved → %s  (daily level P50=£%.1f)", OUTPUT_FILE_H2, h2_l50)
     else:
         result_h2 = pd.DataFrame()

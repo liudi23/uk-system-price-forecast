@@ -223,7 +223,13 @@ jobs:
           cp model_assets/next_day_forecast_phase3.csv model_assets/next_day_forecast_shadow.csv
           cp model_assets/day2_forecast_phase3.csv     model_assets/day2_forecast_shadow.csv
           DATED="model_assets/forecasts/forecast_phase3_${TODAY}.csv"
-          [ -f "$DATED" ] && cp "$DATED" "model_assets/forecasts/forecast_phase3_${TODAY}_shadow.csv"
+          # if-block, not `[ -f ] && cp`: as the step's last line, a false test became
+          # the step's exit status (2026-12-15: no dated archive → exit 1 → no commit).
+          if [ -f "$DATED" ]; then
+            cp "$DATED" "model_assets/forecasts/forecast_phase3_${TODAY}_shadow.csv"
+          else
+            echo "::warning::No dated archive for ${TODAY} — skipping shadow copy"
+          fi
 
       - name: Restore Kalman state; keep prod dated archive owned by daily_pipeline
         run: |
