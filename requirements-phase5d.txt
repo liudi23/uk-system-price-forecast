@@ -1,0 +1,9 @@
+# Phase 5d offline evaluation only (src/models/eval_tsfm.py). Not used by the pipelines.
+chronos-forecasting>=3.0,<4
+pandas
+numpy
+scikit-learn
+scipy
+requests
+holidays
+pytest
