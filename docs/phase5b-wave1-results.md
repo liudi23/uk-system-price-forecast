@@ -33,6 +33,21 @@ A = baseline features (full-history level window) · B = + wave-1 features. Leve
 3. **Invalidated first comparison**: the original wave-1 table (ALL −7.6%, level +24%) compared A on all rows vs B on the NaN-complete subset — not apples-to-apples. Its level-harm finding was directionally confirmed on clean reruns; its headline MAE gain was inflated. The adopted numbers are the clean table above.
 4. Validation/daily data top-ups made fail-soft (Open-Meteo outage 2026-11-03 killed two runs); weather fetch retries hardened.
 
+## Recheck on repaired MID data (2026-12-30): still PASS
+
+The MID file behind the comparison above was damaged: 284 Sundays held only 1–3 of 48 periods, so "100% day coverage" was true by day but not by period. After the repair (`53aa8fa8e`, GitHub Actions run 52647030085):
+
+| Fold | MAE A | MAE B | ΔMAE% | PB A | PB B | ΔPB% | cov A | cov B |
+|---|---|---|---|---|---|---|---|---|
+| autumn-2025 | 29.86 | 27.65 | −7.4% | 10.75 | 9.52 | −11.5% | 0.314 | 0.348 |
+| autumn-2026 | 50.18 | 48.45 | −3.4% | 13.92 | 13.10 | −5.9% | 0.449 | 0.455 |
+| spring-2026 | 33.86 | 31.72 | −6.3% | 11.15 | 9.98 | −10.4% | 0.398 | 0.429 |
+| summer-2025 | 27.03 | 24.53 | −9.3% | 7.73 | 6.76 | −12.6% | 0.415 | 0.502 |
+| winter-2025 | 20.53 | 19.26 | −6.2% | 6.78 | 5.91 | −12.8% | 0.287 | 0.355 |
+| **ALL** | **32.19** | **30.22** | **−6.1%** | **10.03** | **9.02** | **−10.1%** | **0.372** | **0.418** |
+
+**Do not credit the larger gain to the repair.** B's MAE hardly moved (30.11 → 30.22). The gap widened because A got worse (31.28 → 32.19), and A uses neither MID nor the vintages. So the other inputs, which each run fetches again, changed between November and December. The cause is not yet identified. Compare A and B only within the same run.
+
 ## Status after adoption
 
 - 5a (full-history level window): **live** since 2026-11-03 10:43 UTC forced retrain. Monitoring through ~mid-Nov; expect rolling level bias → single digits.
