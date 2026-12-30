@@ -1,1 +1,1 @@
-{"x_hat": -23.707847, "P": 312.664133, "forecast_date": "2026-12-30", "last_update": "2026-12-30T01:30", "last_n_settled": 2, "last_settled_sps": [1, 2], "last_z": -27.734}
+{"x_hat": -13.361304, "P": 183.620826, "forecast_date": "2026-12-30", "last_update": "2026-12-30T02:01", "last_n_settled": 3, "last_settled_sps": [1, 2, 3], "last_z": -0.6994}
