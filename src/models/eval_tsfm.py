@@ -8,7 +8,7 @@ reports/phase5d/.  Run the steps in order:
     python src/models/eval_tsfm.py tune       # 9 configs x 60 tuning days, freezes the best
     python src/models/eval_tsfm.py score      # C1 and C2 on the five folds, once
     python src/models/eval_tsfm.py report     # tables and checks 1-3 (no model needed)
-    python src/models/eval_tsfm.py confirm --hgbr <csv>   # untouched window, if earned
+    python src/models/eval_tsfm.py confirm --hgbr <single.csv> <weekly.csv>   # untouched window, once
 
 Leakage rules enforced here and in tests/test_tsfm_leakage.py:
   - The forecast for day D reads prices and MID up to the end of D-1 only.
@@ -457,23 +457,31 @@ def cmd_confirm(args) -> None:
     g = checks(load_common(grid))
     if not (g["check1"] and g["check2"] and g["check3"]):
         raise SystemExit("Checks 1-3 did not all pass, so the confirmation window stays unused.")
-    # Read the reference first: a bad file must not use up the window
-    h = pd.read_csv(args.hgbr)
-    h["settlement_date"] = h["settlement_date"].astype(str).str[:10]
+    # Read the references first: a bad file must not use up the window
     days = {str(d.date()) for d, _ in window_days(grid, CONFIRM_WINDOW)}
-    h = h[h["settlement_date"].isin(days)]
-    if h.duplicated(KEYS).any() or len(h) != len(days) * N_SP:
-        raise SystemExit(f"--hgbr must have each period of the {len(days)} confirmation days once. "
-                         "Use a new walk-forward fold, not the live archive (CPI = 0 bug).")
+    refs = {}
+    for path in args.hgbr:
+        h = pd.read_csv(path)
+        h["settlement_date"] = h["settlement_date"].astype(str).str[:10]
+        h = h[h["settlement_date"].isin(days)]
+        if h.duplicated(KEYS).any() or len(h) != len(days) * N_SP or h["ssp_predicted"].isna().any():
+            raise SystemExit(f"{path} must have each period of the {len(days)} confirmation days once. "
+                             "Use the output of confirm_hgbr.py, not the live archive (CPI = 0 bug).")
+        refs[Path(path).stem] = h[KEYS + ["ssp_predicted"]].rename(columns={"ssp_predicted": "A"})
     _score("C2_confirm", True, CONFIRM_WINDOW, args, grid, cfg)
-    df = pd.read_csv(OUT / "wf_chronos3_C2_confirm.csv").rename(columns={"pred": "C2"})
-    df = df.merge(h[KEYS + ["ssp_predicted"]].rename(columns={"ssp_predicted": "A"}),
-                  on=KEYS, validate="1:1")
-    gap = daily_gap(df, "C2", "A")
-    lo, hi = block_bootstrap(gap)
-    print(f"\nConfirmation, {len(gap)} days: C2 {mae(df.ssp_actual, df.C2):.2f}, "
-          f"HGBR {mae(df.ssp_actual, df.A):.2f}, difference £{gap.mean():+.2f} [{lo:+.2f}, {hi:+.2f}]")
-    print("  Check 4: " + ("PASS. Add C2 to the shadow panel." if gap.mean() < 0 else "FAIL. Hold."))
+    c2 = pd.read_csv(OUT / "wf_chronos3_C2_confirm.csv").rename(columns={"pred": "C2"})
+    print(f"\nConfirmation, {len(days)} days\n  Chronos-3 MAE {mae(c2.ssp_actual, c2.C2):.2f} | "
+          f"yesterday {mae(c2.ssp_actual, yesterday(grid, c2)):.2f} | "
+          f"coverage {coverage(c2.ssp_actual, c2.q10, c2.q90):.3f}")
+    wins = []
+    for name, h in refs.items():
+        df = c2.merge(h, on=KEYS, validate="1:1")
+        gap = daily_gap(df, "C2", "A")
+        lo, hi = block_bootstrap(gap)
+        wins.append(gap.mean() < 0)
+        print(f"  {name}: MAE {mae(df.ssp_actual, df.A):.2f}, C2 minus HGBR "
+              f"£{gap.mean():+.2f} [{lo:+.2f}, {hi:+.2f}]")
+    print("  Check 4: " + ("PASS. Add C2 to the shadow panel." if all(wins) else "FAIL. Hold."))
 
 
 def main() -> None:
@@ -488,7 +496,8 @@ def main() -> None:
         if name == "smoke":
             p.add_argument("--revision", help="model commit hash (default: latest)")
         if name == "confirm":
-            p.add_argument("--hgbr", required=True, help="HGBR walk-forward CSV for the window")
+            p.add_argument("--hgbr", required=True, nargs="+",
+                           help="HGBR CSVs for the window; C2 must beat every one")
     args = ap.parse_args()
     args.fn(args)
 

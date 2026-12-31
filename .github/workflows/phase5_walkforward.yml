@@ -9,6 +9,12 @@ name: Phase 5 walk-forward validation
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "folds = A/B on the five folds; confirm = HGBR on the Phase 5d confirmation window"
+        type: choice
+        options: [folds, confirm]
+        default: folds
 
 concurrency:
   group: phase5-walkforward
@@ -16,6 +22,7 @@ concurrency:
 
 jobs:
   walkforward:
+    if: inputs.mode != 'confirm'
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -156,4 +163,61 @@ jobs:
             wf_baseline.log
             wf_full.log
             comparison.md
+          retention-days: 30
+
+  # Phase 5d: HGBR on 2026-10-31 → 2026-12-13, single fit and weekly refits.
+  # Same data steps as job "walkforward", feature set B. Nothing is committed back.
+  confirm:
+    if: inputs.mode == 'confirm'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements-pipeline.txt
+
+      - name: Restore raw data cache
+        uses: actions/cache/restore@v4
+        with:
+          path: data/raw/
+          key: raw-data-${{ github.run_id }}   # never matches — always use restore-keys
+          restore-keys: raw-data-
+
+      - name: Top up data and build features
+        run: |
+          python src/data/fetch_elexon.py --append
+          python src/data/fetch_weather.py --append
+          python src/data/fetch_generation.py --append
+          python src/data/fetch_cpi.py
+          python src/data/fetch_mid.py --append
+          python src/data/fetch_da_vintages.py --append
+          python src/data/extend_dataset.py
+          python src/features/build_features.py \
+            --input  data/processed/dataset_5yr.csv \
+            --output data/processed/features_5b.csv
+
+      - name: HGBR confirmation forecasts
+        run: |
+          set -o pipefail
+          python src/models/confirm_hgbr.py --features data/processed/features_5b.csv \
+            --out hgbr_confirm 2>&1 | tee hgbr_confirm.log
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase5d-hgbr-confirm
+          path: |
+            hgbr_confirm/
+            hgbr_confirm.log
           retention-days: 30

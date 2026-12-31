@@ -109,6 +109,8 @@ Check 2 follows the 5c precedent, where the LEAR blend was held for being 5% wor
 
 **Confirmation window:** 2026-10-31 → 2026-12-13, 44 complete days averaging about £200/MWh. Score it once, only after C2 is frozen, and only if checks 1–3 pass. The HGBR side needs a new walk-forward fold. **Do not use the live HGBR archive for it:** those forecasts carried the CPI = 0 bug diagnosed on 2026-12-12, which would flatter Chronos-3.
 
+> **Amendment, 2026-12-31, before the window was scored.** Checks 1–3 passed on 2026-12-30: MAE £26.40 against £30.05 for HGBR (−12.1%), autumn-2026 £40.41, raw coverage 0.827. This plan had said one new HGBR fold, but a single fit would be up to six weeks old by the end of the window, while production retrains weekly. HGBR is therefore run twice, with one fit and with weekly refits. **Check 4 now requires C2 to beat both.** This makes the check harder to pass, not easier.
+
 | Outcome | Action |
 |---|---|
 | All four checks pass | Add C2 to the shadow panel for at least 30 days |
@@ -128,7 +130,7 @@ Always report the 7-day block bootstrap interval on the MAE difference. If it in
 4. **Smoke run.** `python src/models/eval_tsfm.py smoke`: 3 tuning-window days on `tiny`, plus the leakage check on the real weights.
 5. **Tune and freeze.** `tune` runs the 540 forecasts and writes `reports/phase5d/frozen_config.json`. Commit that file.
 6. **Score the five folds once.** `score` runs C1 and C2, then applies checks 1–3.
-7. **Confirm**, if earned: produce the HGBR fold for the 44 days (not written yet), then run `confirm --hgbr <csv>`.
+7. **Confirm**, if earned: run `phase5_walkforward.yml` with `mode=confirm` (`src/models/confirm_hgbr.py`), then `confirm --hgbr` with both files.
 8. **Write up** `docs/phase5d-results.md`, whatever the result.
 
 **Stop early** if C2 does not beat same-period-yesterday on the tuning windows. That points to an alignment bug or an unsuitable model, so investigate before touching the folds.
