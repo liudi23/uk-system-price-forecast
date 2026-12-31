@@ -102,12 +102,15 @@ def build_grid(prices: pd.DataFrame, vintages: pd.DataFrame, mid: pd.DataFrame,
     return grid
 
 
-def load_grid() -> pd.DataFrame:
+def load_grid(extra_prices: pd.DataFrame | None = None) -> pd.DataFrame:
+    """The repo's data as a grid.  `extra_prices` adds days the dataset lacks."""
     import calendar_features as cal
     if not cal._HOLIDAYS_AVAILABLE:
         raise SystemExit("Install 'holidays': the fallback list covers 2025-2026 only, "
                          "but the context reaches back to 2023.")
     prices = pd.read_csv(DATASET, usecols=KEYS + ["ssp", "ssp_raw"])
+    if extra_prices is not None and len(extra_prices):
+        prices = pd.concat([prices, extra_prices], ignore_index=True)   # dataset rows win
     years = range(2021, 2028)
     return build_grid(prices, pd.read_csv(VINTAGES), pd.read_csv(MID), cal._uk_holidays(years))
 

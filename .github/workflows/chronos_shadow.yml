@@ -1,0 +1,116 @@
+# Phase 5d shadow: daily Chronos-3 forecast (docs/phase5d-results.md).
+#
+# Separate from the production pipelines on purpose: a failure here cannot stop or
+# delay the published forecast. It commits one file:
+#   model_assets/chronos_forecast_history.csv
+#
+# Runs after the 01:00 UTC early publish, so the forecast is on record before most of
+# the day has settled. The 12:30 daily pipeline triggers it again as a fallback; the
+# script keeps the first forecast of the day, so the second run normally does nothing.
+#
+# Not in the "streamlit-data-commit" concurrency group: GitHub keeps only one pending
+# run per group, so a queued run here could cancel an intraday update.
+name: Chronos-3 shadow forecast
+
+on:
+  workflow_run:
+    workflows: ["Forecast Pipeline — EARLY PUBLISH (01:00 UTC)", "Daily Forecast Pipeline"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      backfill_start:
+        description: "Backfill past days from (YYYY-MM-DD). Empty = forecast today"
+        required: false
+        default: ""
+      backfill_end:
+        description: "Backfill to (YYYY-MM-DD)"
+        required: false
+        default: ""
+
+concurrency:
+  group: chronos-shadow
+  cancel-in-progress: false
+
+jobs:
+  shadow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout streamlit-data
+        uses: actions/checkout@v4
+        with:
+          ref: streamlit-data
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Already forecast today?
+        id: check
+        env:
+          BACKFILL: ${{ github.event.inputs.backfill_start }}
+        run: |
+          TODAY=$(TZ=Europe/London date +%F)
+          if [ -z "$BACKFILL" ] && grep -q "^${TODAY}," model_assets/chronos_forecast_history.csv 2>/dev/null; then
+            echo "needed=false" >> "$GITHUB_OUTPUT"; echo "Forecast for ${TODAY} already on record"
+          else
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cache pip packages
+        if: steps.check.outputs.needed == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-5d-${{ hashFiles('requirements-phase5d.txt') }}
+
+      - name: Cache model weights
+        if: steps.check.outputs.needed == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-${{ hashFiles('reports/phase5d/frozen_config.json') }}
+
+      - name: Install dependencies (CPU-only PyTorch)
+        if: steps.check.outputs.needed == 'true'
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements-phase5d.txt
+
+      # Workspace only: daily_pipeline.yml owns the committed copies of these files.
+      - name: Top up MID and day-ahead vintages
+        if: steps.check.outputs.needed == 'true'
+        run: |
+          python src/data/fetch_mid.py --append
+          python src/data/fetch_da_vintages.py --append
+
+      - name: Forecast
+        if: steps.check.outputs.needed == 'true'
+        env:
+          START: ${{ github.event.inputs.backfill_start }}
+          END: ${{ github.event.inputs.backfill_end }}
+        run: |
+          if [ -n "$START" ]; then
+            python src/models/forecast_tsfm.py --backfill "$START" "${END:-$START}"
+          else
+            python src/models/forecast_tsfm.py
+          fi
+
+      - name: Commit the forecast
+        if: steps.check.outputs.needed == 'true'
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -- data/
+          git add model_assets/chronos_forecast_history.csv
+          git diff --staged --quiet && { echo "Nothing new"; exit 0; }
+          git commit -m "Chronos-3 shadow forecast $(date -u +%Y-%m-%dT%H:%M)"
+          for i in 1 2 3 4 5; do
+            git pull --rebase --autostash origin streamlit-data && git push && exit 0
+            echo "Push attempt $i failed"; sleep $((i * 5))
+          done
+          echo "::error::Could not push the shadow forecast"; exit 1

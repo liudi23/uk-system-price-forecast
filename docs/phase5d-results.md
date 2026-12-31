@@ -74,7 +74,7 @@ In spring-2026 the interval on the difference includes zero. The 50/50 blend wit
 
 ## Next
 
-- Shadow panel for at least 30 days. As with every adoption, live results decide.
+- Shadow for at least 30 live days. As with every adoption, live results decide. Built 2026-12-31: `.github/workflows/chronos_shadow.yml` runs `src/models/forecast_tsfm.py` after the 01:00 UTC publish and keeps the first forecast of each day; the dashboard section is `src/dashboard/chronos_panel.py`. The live comparison starts on 2026-12-15, the first HGBR forecast after the CPI = 0 fix. Backfilled days are labelled and do not count towards the 30.
 - 5d-2 (TabPFN-3) would need a new pre-registration and a new confirmation window.
 
 ## Files
