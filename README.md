@@ -8,6 +8,12 @@ Day-ahead and intraday forecasting of UK electricity System Sell Price (SSP) at 
 
 ---
 
+## New: a foundation model in live shadow
+
+**Chronos-3**, Amazon's pre-trained time series model, forecasts H+1 prices here with no training on this project's data. In a pre-registered test it cut MAE by **12.1%** against the production HGBR over 147 backtest days (£26.40 vs £30.05/MWh), and by **10.4%** on a held-out 44-day window that was scored once (£37.18 vs £41.49/MWh). It runs daily in shadow; HGBR remains the production forecast. Method, checks and limits: [`docs/phase5d-results.md`](docs/phase5d-results.md).
+
+---
+
 ## What it is
 
 A two-stage quantile HGBR model that forecasts the UK System Sell Price for today (H+1) and tomorrow (H+2), combined with an intraday Kalman bias corrector that updates every 30 minutes as settlement periods are confirmed.

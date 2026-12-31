@@ -16,6 +16,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from _pipeline_health import _compute_pipeline_status
+import chronos_panel
 
 # src/ on path for shared helpers (works in the Streamlit Cloud sibling-import
 # context and locally). uk_now/uk_tzname keep SP/day boundaries in Europe/London.
@@ -573,6 +574,13 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+# ── Chronos-3 foundation model, live shadow (Phase 5d) ───────────────────────
+st.divider()
+try:
+    chronos_panel.render(ROOT, df, fc if _fc_path.exists() else None)
+except Exception as _e:
+    st.warning(f"Chronos-3 section unavailable: {_e}")
+
 # ── H+2 forecast panel (tomorrow) ────────────────────────────────────────────
 if FORECAST_PATH_H2.exists():
     fc_h2  = pd.read_csv(FORECAST_PATH_H2, parse_dates=["settlement_datetime"])
@@ -780,6 +788,12 @@ if LEAR_HISTORY.exists():
                     annotation_font=dict(size=10, color="#2a9d8f"),
                 )
             st.plotly_chart(_fig_cmp)
+            if _md["date"].min() < pd.Timestamp(chronos_panel.FAIR_FROM):
+                st.caption(
+                    "HGBR forecasts before 15 Dec 2026 were degraded by a bug in the live "
+                    "inputs (inflation index read as 0), fixed on 14 Dec. The averages "
+                    "above still include those days."
+                )
             _src_counts = _lh["source"].value_counts().to_dict() if "source" in _lh.columns else {}
             if _src_counts.get("walkforward"):
                 st.caption(
